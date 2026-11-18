@@ -36,12 +36,15 @@ function formatRemaining(totalSeconds) {
     const mm = String(minutes).padStart(2, '0');
     const ss = String(seconds).padStart(2, '0');
 
-    return days > 0 ? `${days}d ${hh}:${mm}:${ss}` : `${hh}:${mm}:${ss}`;
+    return days > 0
+        ? `${days}d ${hh}:${mm}:${ss}`
+        : `${hh}:${mm}:${ss}`;
 }
 
 function remainingFor(t) {
     if (t.paused) return Math.max(0, t.remaining ?? 0);
     if (t.finished) return 0;
+
     return Math.max(0, t.endEpoch - nowSec());
 }
 
@@ -54,7 +57,9 @@ function parseInput(raw) {
     if (targetMatch) {
         const h = parseInt(targetMatch[1], 10);
         const m = parseInt(targetMatch[2], 10);
-        const sec = targetMatch[3] ? parseInt(targetMatch[3], 10) : 0;
+        const sec = targetMatch[3]
+            ? parseInt(targetMatch[3], 10)
+            : 0;
 
         if (h > 23 || m > 59 || sec > 59)
             return { ok: false, error: _('Invalid time — hours 0-23, minutes/seconds 0-59') };
@@ -65,16 +70,21 @@ function parseInput(raw) {
         ).to_unix();
 
         if (epoch <= now) epoch += 86400;
+
         return { ok: true, type: 'target', endEpoch: epoch };
     }
 
     const durMatch = s.match(/^(?:(\d+)\s+)?(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
 
     if (durMatch) {
-        const days = durMatch[1] ? parseInt(durMatch[1], 10) : 0;
+        const days = durMatch[1]
+            ? parseInt(durMatch[1], 10)
+            : 0;
         const hours = parseInt(durMatch[2], 10);
         const minutes = parseInt(durMatch[3], 10);
-        const seconds = durMatch[4] ? parseInt(durMatch[4], 10) : 0;
+        const seconds = durMatch[4]
+            ? parseInt(durMatch[4], 10)
+            : 0;
 
         if (minutes > 59 || seconds > 59)
             return { ok: false, error: _('Minutes and seconds must be 0-59') };
@@ -168,6 +178,7 @@ const ActiveTimerRow = GObject.registerClass(
             // Rebuild is rare here, let parent sync handle it via recreate flag
             // For simplicity, just update text if label still exists
             }
+
             this._timer = timerObj;
             this.tick();
         }
@@ -181,9 +192,14 @@ const ActiveTimerRow = GObject.registerClass(
                 this._pauseBtn.set_accessible_name(_('Restart timer'));
             } else {
                 this._timeLabel.set_text(formatRemaining(remainingFor(t)));
-                this._pauseBtn.set_label(t.paused ? '▶' : '⏸');
-                this._pauseBtn.set_accessible_name(t.paused ? _('Resume timer') : _('Pause timer'));
+                this._pauseBtn.set_label(t.paused
+                    ? '▶'
+                    : '⏸');
+                this._pauseBtn.set_accessible_name(t.paused
+                    ? _('Resume timer')
+                    : _('Pause timer'));
             }
+
             if (this._nameLabel && t.label)
                 this._nameLabel.set_text(t.label);
         }
@@ -212,7 +228,9 @@ const SavedTimerRow = GObject.registerClass(
             const isTarget = preset.type === 'target';
 
             hintBox.add_child(new St.Label({
-                text: '  ' + (isTarget ? _('→ next occurrence') : _('→ fixed duration')),
+                text: '  ' + (isTarget
+                    ? _('→ next occurrence')
+                    : _('→ fixed duration')),
                 style_class: isTarget
                     ? 'countdown-saved-badge countdown-saved-badge-target'
                     : 'countdown-saved-badge countdown-saved-badge-duration',
@@ -234,6 +252,7 @@ const SavedTimerRow = GObject.registerClass(
             delBtn.connect('clicked', () => {
                 GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
                     callbacks.onDelete(preset.id);
+
                     return GLib.SOURCE_REMOVE;
                 });
             });
@@ -322,6 +341,7 @@ const CountdownIndicator = GObject.registerClass(
 
             this._tickId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 1, () => {
                 this._tick();
+
                 return GLib.SOURCE_CONTINUE;
             });
 
@@ -329,6 +349,7 @@ const CountdownIndicator = GObject.registerClass(
                 if (open) {
                     GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
                         this._entry.grab_key_focus();
+
                         return GLib.SOURCE_REMOVE;
                     });
                 }
@@ -336,17 +357,22 @@ const CountdownIndicator = GObject.registerClass(
         }
 
         _getLabel(index, isDivider) {
-            const pool = isDivider ? this._panelDividers : this._panelLabels;
+            const pool = isDivider
+                ? this._panelDividers
+                : this._panelLabels;
 
             if (!pool[index]) {
                 const label = new St.Label({
                     y_align: Clutter.ActorAlign.CENTER,
-                    style_class: isDivider ? 'countdown-panel-divider' : 'countdown-panel-label',
+                    style_class: isDivider
+                        ? 'countdown-panel-divider'
+                        : 'countdown-panel-label',
                 });
 
                 pool[index] = label;
                 this._panelBox.add_child(label);
             }
+
             return pool[index];
         }
 
@@ -362,11 +388,14 @@ const CountdownIndicator = GObject.registerClass(
 
                 idle.set_text('⏱');
                 idle.show();
+
                 return;
             }
 
             const sorted = [ ...running ].sort((a, b) => a.endEpoch - b.endEpoch);
-            const subset = showAll ? sorted : [ sorted[0] ];
+            const subset = showAll
+                ? sorted
+                : [ sorted[0] ];
 
             subset.forEach((t, i) => {
                 if (i > 0) {
@@ -375,6 +404,7 @@ const CountdownIndicator = GObject.registerClass(
                     div.set_text(' · ');
                     div.show();
                 }
+
                 const label = this._getLabel(i, false);
 
                 label.set_text((showAll && t.label)
@@ -387,9 +417,14 @@ const CountdownIndicator = GObject.registerClass(
         _syncActiveRows() {
             const timers = this._ext.getTimers();
             const sorted = [ ...timers ].sort((a, b) => {
-                const rank = t => t.finished ? 2 : t.paused ? 1 : 0;
+                const rank = t => t.finished
+                    ? 2
+                    : t.paused
+                        ? 1
+                        : 0;
 
                 if (rank(a) !== rank(b)) return rank(a) - rank(b);
+
                 return remainingFor(a) - remainingFor(b);
             });
 
@@ -406,6 +441,7 @@ const CountdownIndicator = GObject.registerClass(
                 this._activeSection.addMenuItem(
                     new PopupMenu.PopupMenuItem(_('No active timers'), { reactive: false }),
                 );
+
                 return;
             }
 
@@ -424,6 +460,7 @@ const CountdownIndicator = GObject.registerClass(
                 } else {
                     row.update(t);
                 }
+
                 this._activeSection.addMenuItem(row);
             }
         }
@@ -440,6 +477,7 @@ const CountdownIndicator = GObject.registerClass(
                     style_class: 'countdown-saved-empty',
                 }));
                 this._savedSection.addMenuItem(hint);
+
                 return;
             }
 
@@ -462,6 +500,7 @@ const CountdownIndicator = GObject.registerClass(
 
                 if (t) row.update(t);
             }
+
             this._updatePanelDisplay(timers);
         }
 
@@ -473,8 +512,10 @@ const CountdownIndicator = GObject.registerClass(
             if (!result.ok) {
                 this._errorLabel.set_text(result.error);
                 this._errorItem.show();
+
                 return;
             }
+
             this._errorItem.hide();
             this._entry.set_text('');
             this._nameEntry.set_text('');
@@ -515,7 +556,9 @@ export default class CountdownTimersExtension extends Extension {
         try {
             const p = JSON.parse(raw);
 
-            return Array.isArray(p) ? p : [];
+            return Array.isArray(p)
+                ? p
+                : [];
         } catch { return []; }
     }
 
@@ -587,13 +630,16 @@ export default class CountdownTimersExtension extends Extension {
                 t.finished = false;
                 t.paused = false;
                 this._saveTimers(timers);
+
                 return;
             }
         }
 
         // Fallback: fixed duration restart
         const now = nowSec();
-        const duration = Number.isFinite(t.duration) ? t.duration : Math.max(0, t.endEpoch - now);
+        const duration = Number.isFinite(t.duration)
+            ? t.duration
+            : Math.max(0, t.endEpoch - now);
 
         t.finished = false;
         t.paused = false;
@@ -616,6 +662,7 @@ export default class CountdownTimersExtension extends Extension {
                 finishedNow.push(t);
             }
         }
+
         if (changed) {
             this._saveTimers(timers);
             for (const t of finishedNow) {
@@ -633,7 +680,9 @@ export default class CountdownTimersExtension extends Extension {
         try {
             const p = JSON.parse(raw);
 
-            return Array.isArray(p) ? p.filter(x => x && x.id && x.input && x.label) : [];
+            return Array.isArray(p)
+                ? p.filter(x => x && x.id && x.input && x.label)
+                : [];
         } catch { return []; }
     }
 
@@ -675,6 +724,7 @@ export default class CountdownTimersExtension extends Extension {
             type: result.type,
         });
         this._saveSavedTimers(presets);
+
         return true;
     }
 
@@ -683,8 +733,10 @@ export default class CountdownTimersExtension extends Extension {
 
         if (!result.ok) {
             console.warn(`CountdownTimers: saved preset "${preset.label}" has invalid input: ${preset.input}`);
+
             return;
         }
+
         this.addTimer(result.endEpoch, preset.label, preset.input, result.type, result.duration);
     }
 
@@ -699,6 +751,7 @@ export default class CountdownTimersExtension extends Extension {
                 Gio.SubprocessFlags.SEARCH_PATH | Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_SILENCE);
 
             proc.wait_async(null, () => { try { proc.wait_finish(null); } catch { console.warn(''); } });
+
             return true;
         } catch { return false; }
     }
@@ -739,10 +792,13 @@ export default class CountdownTimersExtension extends Extension {
                 });
                 Main.messageTray.add(this._notificationSource);
             }
+
             const notification = new MessageTray.Notification({
                 source: this._notificationSource,
                 title: _('Timer finished!'),
-                body: label ? `"${label}" has expired.` : _('Your countdown has reached zero.'),
+                body: label
+                    ? `"${label}" has expired.`
+                    : _('Your countdown has reached zero.'),
                 urgency: MessageTray.Urgency.HIGH,
             });
 
