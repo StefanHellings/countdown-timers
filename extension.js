@@ -1,23 +1,10 @@
 /**
- * Countdown Timers — extension.js  (v2)
+ * Countdown Timers — extension.js  (v2 improved)
  *
  * Input formats
  * ─────────────
  *   Duration  :  [D ]HH:MM[:SS]    e.g. "0:25", "1:30:00", "1 2:30:00"
  *   Target    :  @HH:MM[:SS]       e.g. "@14:30", "@08:00:00"
- *
- * Panel popup layout
- * ──────────────────
- *   ┌─ [input field] [label field] [Add] ─────────────────────┐
- *   │  (error line, hidden unless there's a parse error)       │
- *   ├──────────────────────────────────────────────────────────┤
- *   │  HH:MM:SS  LabelName            ⏸  ✕   ← active timers  │
- *   │  …                                                       │
- *   ├──────────────────────────────────────────────────────────┤
- *   │  SAVED TIMERS                                            │
- *   │  ▶ Pomodoro (0:25:00)                          ✕         │
- *   │  ▶ Short break (0:05:00)                       ✕         │
- *   └──────────────────────────────────────────────────────────┘
  */
 
 import GObject from 'gi://GObject';
@@ -27,517 +14,439 @@ import Gio from 'gi://Gio';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import { Extension, gettext as _ } from 'resource:///org/gnome/shell/extensions/extension.js';
 
-/* Helpers */
-function randomId() {
-    return Math.random().toString(36).slice(2, 9);
+/* ── Helpers ── */
+
+function nowSec() {
+    return Math.floor(Date.now() / 1000);
 }
 
-/** Format seconds -> "D d HH:MM:SS" or "HH:MM:SS". */
 function formatRemaining(totalSeconds) {
-    if (totalSeconds < 0)
-        totalSeconds = 0;
-
+    totalSeconds = Math.max(0, Math.floor(totalSeconds));
     const days = Math.floor(totalSeconds / 86400);
     const hours = Math.floor((totalSeconds % 86400) / 3600);
     const minutes = Math.floor((totalSeconds % 3600) / 60);
-    const seconds = Math.floor(totalSeconds % 60);
+    const seconds = totalSeconds % 60;
     const hh = String(hours).padStart(2, '0');
     const mm = String(minutes).padStart(2, '0');
     const ss = String(seconds).padStart(2, '0');
 
-    return days > 0
-        ? `${days}d ${hh}:${mm}:${ss}`
-        : `${hh}:${mm}:${ss}`;
+    return days > 0 ? `${days}d ${hh}:${mm}:${ss}` : `${hh}:${mm}:${ss}`;
 }
 
-/**
- * Parse a raw input string into an endEpoch timestamp.
- * Returns { ok: true, endEpoch, type: 'target'|'duration' }
- *      or { ok: false, error }.
- *
- * type is stored on presets so the UI can show whether relaunching
- * will count to a wall-clock time ('target') or a fixed span ('duration').
- */
-function parseInput(raw) {
-    const s = raw.trim();
-    const now = Math.floor(Date.now() / 1000);
+function remainingFor(t) {
+    if (t.paused) return Math.max(0, t.remaining ?? 0);
+    if (t.finished) return 0;
+    return Math.max(0, t.endEpoch - nowSec());
+}
 
-    // Match with @HH:MM or @HH:MM:SS
+function parseInput(raw) {
+    const s = String(raw ?? '').trim();
+    const now = nowSec();
+
     const targetMatch = s.match(/^@(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
 
     if (targetMatch) {
         const h = parseInt(targetMatch[1], 10);
         const m = parseInt(targetMatch[2], 10);
-        const sec = targetMatch[3]
-            ? parseInt(targetMatch[3], 10)
-            : 0;
+        const sec = targetMatch[3] ? parseInt(targetMatch[3], 10) : 0;
 
-        if (h > 23 || m > 59 || sec > 59) {
-            return {
-                ok: false,
-                error: 'Invalid time — hours 0-23, minutes/seconds 0-59',
-            };
-        }
+        if (h > 23 || m > 59 || sec > 59)
+            return { ok: false, error: _('Invalid time — hours 0-23, minutes/seconds 0-59') };
 
         const gdt = GLib.DateTime.new_now_local();
         let epoch = GLib.DateTime.new_local(
-            gdt.get_year(),
-            gdt.get_month(),
-            gdt.get_day_of_month(),
-            h,
-            m,
-            sec,
+            gdt.get_year(), gdt.get_month(), gdt.get_day_of_month(), h, m, sec,
         ).to_unix();
 
-        if (epoch <= now)
-            epoch += 86400; // already past -> tomorrow
-
-        return {
-            ok: true,
-            type: 'target',
-            endEpoch: epoch,
-        };
+        if (epoch <= now) epoch += 86400;
+        return { ok: true, type: 'target', endEpoch: epoch };
     }
 
-    // Match with [D ]HH:MM[:SS]
     const durMatch = s.match(/^(?:(\d+)\s+)?(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
 
     if (durMatch) {
-        const days = durMatch[1]
-            ? parseInt(durMatch[1], 10)
-            : 0;
+        const days = durMatch[1] ? parseInt(durMatch[1], 10) : 0;
         const hours = parseInt(durMatch[2], 10);
         const minutes = parseInt(durMatch[3], 10);
-        const seconds = durMatch[4]
-            ? parseInt(durMatch[4], 10)
-            : 0;
+        const seconds = durMatch[4] ? parseInt(durMatch[4], 10) : 0;
 
-        if (minutes > 59 || seconds > 59) {
-            return {
-                ok: false,
-                error: 'Minutes and seconds must be 0-59',
-            };
-        }
+        if (minutes > 59 || seconds > 59)
+            return { ok: false, error: _('Minutes and seconds must be 0-59') };
 
         const totalSec = days * 86400 + hours * 3600 + minutes * 60 + seconds;
 
-        if (totalSec <= 0) {
-            return {
-                ok: false,
-                error: 'Duration must be greater than zero',
-            };
-        }
+        if (totalSec <= 0)
+            return { ok: false, error: _('Duration must be greater than zero') };
+        if (totalSec > 365 * 86400)
+            return { ok: false, error: _('Duration too long (max 365 days)') };
 
-        return {
-            ok: true,
-            type: 'duration',
-            endEpoch: now + totalSec,
-        };
+        return { ok: true, type: 'duration', endEpoch: now + totalSec, duration: totalSec };
     }
 
     return {
         ok: false,
-        error: 'Unrecognised format.\nDuration:    1 2:30:00  or  0:05\nTarget time: @14:30  or  @08:00:00',
+        error: _('Unrecognised format.\nDuration:    1 2:30:00  or  0:05\nTarget time: @14:30  or  @08:00:00'),
     };
 }
 
-/* ActiveTimerRow — one running-timer row */
+/* ── ActiveTimerRow ── */
 const ActiveTimerRow = GObject.registerClass(
     class ActiveTimerRow extends PopupMenu.PopupBaseMenuItem {
         _init(timerObj, callbacks) {
             super._init({ reactive: false });
-
             this._timer = timerObj;
-            this._callbacks = callbacks; // { onPause, onPlay, onDelete }
+            this._callbacks = callbacks;
 
-            // countdown label
             this._timeLabel = new St.Label({
-                text: formatRemaining(this._remaining()),
+                text: formatRemaining(remainingFor(timerObj)),
                 y_align: Clutter.ActorAlign.CENTER,
                 style_class: 'countdown-time-label',
             });
-
             this.add_child(this._timeLabel);
 
-            // optional user label
+            this._nameLabel = null;
             if (timerObj.label) {
-                this.add_child(new St.Label({
+                this._nameLabel = new St.Label({
                     text: timerObj.label,
                     y_align: Clutter.ActorAlign.CENTER,
                     style_class: 'countdown-name-label',
-                }));
+                });
+                this.add_child(this._nameLabel);
             }
 
-            const spacer = new St.Widget({ x_expand: true });
+            this.add_child(new St.Widget({ x_expand: true }));
 
-            this.add_child(spacer);
-
-            // Save button — only shown when the timer has a label and a recoverable input
+            this._saveBtn = null;
             if (timerObj.sourceInput) {
-                const saveBtn = new St.Button({
+                this._saveBtn = new St.Button({
                     label: '🔖',
                     style_class: 'countdown-btn countdown-btn-save',
                     y_align: Clutter.ActorAlign.CENTER,
+                    accessible_name: _('Save timer'),
                 });
-
-                saveBtn.connect('clicked', () => callbacks.onSave(timerObj.id));
-                this.add_child(saveBtn);
+                this._saveBtn.connect('clicked', () => callbacks.onSave(timerObj.id));
+                this.add_child(this._saveBtn);
             }
 
-            // pause / play
             this._pauseBtn = new St.Button({
-                label: this._timer.finished
-                    ? '↻'
-                    : this._timer.paused
-                        ? '▶'
-                        : '⏸',
                 style_class: 'countdown-btn',
                 y_align: Clutter.ActorAlign.CENTER,
             });
-
             this._pauseBtn.connect('clicked', () => {
                 if (this._timer.finished) callbacks.onRestart(this._timer.id);
                 else if (this._timer.paused) callbacks.onPlay(this._timer.id);
                 else callbacks.onPause(this._timer.id);
             });
-
             this.add_child(this._pauseBtn);
 
-            // delete
             const delBtn = new St.Button({
                 label: '✕',
                 style_class: 'countdown-btn countdown-btn-delete',
                 y_align: Clutter.ActorAlign.CENTER,
+                accessible_name: _('Delete timer'),
             });
 
             delBtn.connect('clicked', () => callbacks.onDelete(this._timer.id));
             this.add_child(delBtn);
+
+            this.tick();
         }
 
-        _remaining() {
-            if (this._timer.paused)
-                return this._timer.remaining;
-
-            return Math.max(0, this._timer.endEpoch - Math.floor(Date.now() / 1000));
+        update(timerObj) {
+        // Handle label added/removed externally without recreating row
+            if ((this._timer.label ?? null) !== (timerObj.label ?? null)) {
+                if (this._nameLabel) {
+                    this._nameLabel.destroy();
+                    this._nameLabel = null;
+                }
+            // Rebuild is rare here, let parent sync handle it via recreate flag
+            // For simplicity, just update text if label still exists
+            }
+            this._timer = timerObj;
+            this.tick();
         }
 
         tick() {
-            this._timeLabel.set_text(
-                this._timer.finished
-                    ? _('Finished!')
-                    : formatRemaining(this._remaining()),
-            );
+            const t = this._timer;
 
-            this._pauseBtn.set_label(
-                this._timer.finished
-                    ? '↻'
-                    : this._timer.paused
-                        ? '▶'
-                        : '⏸',
-            );
+            if (t.finished) {
+                this._timeLabel.set_text(_('Finished!'));
+                this._pauseBtn.set_label('↻');
+                this._pauseBtn.set_accessible_name(_('Restart timer'));
+            } else {
+                this._timeLabel.set_text(formatRemaining(remainingFor(t)));
+                this._pauseBtn.set_label(t.paused ? '▶' : '⏸');
+                this._pauseBtn.set_accessible_name(t.paused ? _('Resume timer') : _('Pause timer'));
+            }
+            if (this._nameLabel && t.label)
+                this._nameLabel.set_text(t.label);
         }
     });
 
-/* SavedTimerRow — one preset row */
+/* ── SavedTimerRow ── */
 const SavedTimerRow = GObject.registerClass(
     class SavedTimerRow extends PopupMenu.PopupBaseMenuItem {
         _init(preset, callbacks) {
-            // reactive: true so the whole row is a click target to launch the timer
             super._init({ reactive: true });
             this._preset = preset;
 
-            // Launch icon
             this.add_child(new St.Label({
                 text: '▶',
                 y_align: Clutter.ActorAlign.CENTER,
                 style_class: 'countdown-saved-play-icon',
             }));
 
-            // Name + input hint + type badge
-            const nameBox = new St.BoxLayout({
-                vertical: true,
-                y_align: Clutter.ActorAlign.CENTER,
-                x_expand: true,
-            });
+            const nameBox = new St.BoxLayout({ vertical: true, y_align: Clutter.ActorAlign.CENTER, x_expand: true });
 
-            nameBox.add_child(new St.Label({
-                text: preset.label,
-                style_class: 'countdown-saved-label',
-            }));
+            nameBox.add_child(new St.Label({ text: preset.label, style_class: 'countdown-saved-label' }));
 
-            // Second line: input string + a small badge clarifying behaviour
             const hintBox = new St.BoxLayout({ vertical: false });
 
-            hintBox.add_child(new St.Label({
-                text: preset.input,
-                style_class: 'countdown-saved-hint',
-            }));
-
-            /*
-             * Badge explains what "launch" will do:
-             *   duration → always counts down the same fixed span from now
-             *   target   → always counts to the next occurrence of that wall-clock time
-             */
-            const badgeText = preset.type === 'target'
-                ? _('→ next occurrence')
-                : _('→ fixed duration');
-
-            const badgeClass = preset.type === 'target'
-                ? 'countdown-saved-badge countdown-saved-badge-target'
-                : 'countdown-saved-badge countdown-saved-badge-duration';
+            hintBox.add_child(new St.Label({ text: preset.input, style_class: 'countdown-saved-hint' }));
+            const isTarget = preset.type === 'target';
 
             hintBox.add_child(new St.Label({
-                text: '  ' + badgeText,
-                style_class: badgeClass,
+                text: '  ' + (isTarget ? _('→ next occurrence') : _('→ fixed duration')),
+                style_class: isTarget
+                    ? 'countdown-saved-badge countdown-saved-badge-target'
+                    : 'countdown-saved-badge countdown-saved-badge-duration',
             }));
-
             nameBox.add_child(hintBox);
             this.add_child(nameBox);
+            this.add_child(new St.Widget({ x_expand: true }));
 
-            const spacer = new St.Widget({ x_expand: true });
-
-            this.add_child(spacer);
-
-            // Delete preset button
             const delBtn = new St.Button({
                 label: '✕',
                 style_class: 'countdown-btn countdown-btn-delete',
                 y_align: Clutter.ActorAlign.CENTER,
+                accessible_name: _('Delete saved timer'),
             });
 
-            delBtn.connect('clicked', (btn) => {
-                // Stop the click from also triggering the row's activate
-                btn.stop_emission_by_name('clicked');
-
-                // Use an idle to avoid mutating the menu mid-event
+            // Critical: stop propagation so row activate does NOT fire on delete.
+            // St.Button clicked is too late; intercept button-press.
+            delBtn.connect('button-press-event', () => Clutter.EVENT_STOP);
+            delBtn.connect('clicked', () => {
                 GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
                     callbacks.onDelete(preset.id);
-
                     return GLib.SOURCE_REMOVE;
                 });
             });
-
             this.add_child(delBtn);
 
-            // Row click → launch a new active timer
             this.connect('activate', () => callbacks.onLaunch(preset));
         }
     });
 
-/* CountdownIndicator — the panel button */
+/* ── CountdownIndicator ── */
 const CountdownIndicator = GObject.registerClass(
     class CountdownIndicator extends PanelMenu.Button {
         _init(extension) {
             super._init(0.0, _('Countdown Timers'));
             this._ext = extension;
 
-            // Panel display area.
-            // A horizontal box that holds either:
-            //   • show-all OFF -> one label with the nearest timer (or idle icon)
-            //   • show-all ON  -> one label per running timer, separated by "·" dividers
-            //
-            // The box is repopulated every tick and on setting changes.
             this._panelBox = new St.BoxLayout({
                 y_align: Clutter.ActorAlign.CENTER,
                 style_class: 'countdown-panel-box',
             });
-
             this.add_child(this._panelBox);
+            this._panelLabels = [];
+            this._panelDividers = [];
 
-            // Menu: input row
+            // Input row
             this._inputItem = new PopupMenu.PopupBaseMenuItem({ reactive: false });
-
             this._entry = new St.Entry({
                 hint_text: _('e.g. 0:25 or @14:30'),
-                can_focus: true,
-                x_expand: true,
-                style_class: 'countdown-entry',
+                can_focus: true, x_expand: true, style_class: 'countdown-entry',
             });
-
             this._entry.clutter_text.connect('activate', () => this._onAddTimer());
             this._inputItem.add_child(this._entry);
 
             this._nameEntry = new St.Entry({
                 hint_text: _('Label (optional)'),
-                can_focus: true,
-                style_class: 'countdown-entry countdown-entry-name',
+                can_focus: true, style_class: 'countdown-entry countdown-entry-name',
             });
-
+            this._nameEntry.clutter_text.connect('activate', () => this._onAddTimer());
             this._inputItem.add_child(this._nameEntry);
 
             const addBtn = new St.Button({
-                label: _('Add'),
-                style_class: 'countdown-btn countdown-btn-add',
+                label: _('Add'), style_class: 'countdown-btn countdown-btn-add',
                 y_align: Clutter.ActorAlign.CENTER,
             });
 
             addBtn.connect('clicked', () => this._onAddTimer());
             this._inputItem.add_child(addBtn);
-
             this.menu.addMenuItem(this._inputItem);
 
-            // Error label
+            // Error
             this._errorItem = new PopupMenu.PopupBaseMenuItem({ reactive: false });
             this._errorLabel = new St.Label({ text: '', style_class: 'countdown-error-label' });
-
             this._errorItem.add_child(this._errorLabel);
             this._errorItem.hide();
             this.menu.addMenuItem(this._errorItem);
-
             this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
 
-            // Active timers section
+            // Active
             this._activeSection = new PopupMenu.PopupMenuSection();
             this.menu.addMenuItem(this._activeSection);
-
-            // Saved timers section — header + rows
             this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
 
+            // Saved
             this._savedHeader = new PopupMenu.PopupBaseMenuItem({ reactive: false });
-
             this._savedHeader.add_child(new St.Label({
-                text: _('SAVED TIMERS'),
-                style_class: 'countdown-section-header',
+                text: _('SAVED TIMERS'), style_class: 'countdown-section-header',
             }));
-
             this._savedSection = new PopupMenu.PopupMenuSection();
             this.menu.addMenuItem(this._savedHeader);
             this.menu.addMenuItem(this._savedSection);
 
-            // React to setting changes instantly
             this._showAllSignal = extension.settings.connect(
                 'changed::show-all-in-panel',
                 () => this._updatePanelDisplay(extension.getTimers()),
             );
-
+            this._timersSignal = extension.settings.connect(
+                'changed::timers-json', () => this._syncActiveRows(),
+            );
             this._savedSignal = extension.settings.connect(
-                'changed::saved-timers-json',
-                () => this._rebuildSavedRows(),
+                'changed::saved-timers-json', () => this._rebuildSavedRows(),
             );
 
             this._activeRows = new Map();
-            this._rebuildActiveRows();
+            this._syncActiveRows();
             this._rebuildSavedRows();
 
-            // 1-second tick
             this._tickId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 1, () => {
                 this._tick();
-
                 return GLib.SOURCE_CONTINUE;
+            });
+
+            this.menu.connect('open-state-changed', (menu, open) => {
+                if (open) {
+                    GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                        this._entry.grab_key_focus();
+                        return GLib.SOURCE_REMOVE;
+                    });
+                }
             });
         }
 
-        // Panel display
-        // Repopulate the panel box.
-        // Called every tick and on setting changes — cheap because it only
-        // updates text content, not the GObject tree, when nothing structural changed.
-        _updatePanelDisplay(timers) {
-            this._panelBox.destroy_all_children();
+        _getLabel(index, isDivider) {
+            const pool = isDivider ? this._panelDividers : this._panelLabels;
 
+            if (!pool[index]) {
+                const label = new St.Label({
+                    y_align: Clutter.ActorAlign.CENTER,
+                    style_class: isDivider ? 'countdown-panel-divider' : 'countdown-panel-label',
+                });
+
+                pool[index] = label;
+                this._panelBox.add_child(label);
+            }
+            return pool[index];
+        }
+
+        _updatePanelDisplay(timers) {
             const running = timers.filter(t => !t.paused && !t.finished);
             const showAll = this._ext.settings.get_boolean('show-all-in-panel');
 
-            if (running.length === 0) {
-                this._panelBox.add_child(new St.Label({
-                    text: '⏱',
-                    y_align: Clutter.ActorAlign.CENTER,
-                }));
+            for (const l of this._panelLabels) l.hide();
+            for (const d of this._panelDividers) d.hide();
 
+            if (running.length === 0) {
+                const idle = this._getLabel(0, false);
+
+                idle.set_text('⏱');
+                idle.show();
                 return;
             }
 
-            // Sort ascending so the nearest timer always appears leftmost
-            const sorted = [...running].sort((a, b) => a.endEpoch - b.endEpoch);
-            const subset = showAll
-                ? sorted
-                : [sorted[0]];
+            const sorted = [ ...running ].sort((a, b) => a.endEpoch - b.endEpoch);
+            const subset = showAll ? sorted : [ sorted[0] ];
 
             subset.forEach((t, i) => {
                 if (i > 0) {
-                    // Thin separator between timers
-                    this._panelBox.add_child(new St.Label({
-                        text: ' · ',
-                        y_align: Clutter.ActorAlign.CENTER,
-                        style_class: 'countdown-panel-divider',
-                    }));
+                    const div = this._getLabel(i - 1, true);
+
+                    div.set_text(' · ');
+                    div.show();
                 }
+                const label = this._getLabel(i, false);
 
-                const rem = Math.max(0, t.endEpoch - Math.floor(Date.now() / 1000));
-                const text = (showAll && t.label)
-                    ? `${t.label}: ${formatRemaining(rem)}`
-                    : formatRemaining(rem);
-
-                this._panelBox.add_child(new St.Label({
-                    text,
-                    y_align: Clutter.ActorAlign.CENTER,
-                    style_class: 'countdown-panel-label',
-                }));
+                label.set_text((showAll && t.label)
+                    ? `${t.label}: ${formatRemaining(remainingFor(t))}`
+                    : formatRemaining(remainingFor(t)));
+                label.show();
             });
         }
 
-        // Active timers
-        _rebuildActiveRows() {
-            this._activeSection.removeAll();
-            this._activeRows.clear();
-
+        _syncActiveRows() {
             const timers = this._ext.getTimers();
+            const sorted = [ ...timers ].sort((a, b) => {
+                const rank = t => t.finished ? 2 : t.paused ? 1 : 0;
 
-            if (timers.length === 0) {
+                if (rank(a) !== rank(b)) return rank(a) - rank(b);
+                return remainingFor(a) - remainingFor(b);
+            });
+
+            for (const [ id, row ] of this._activeRows) {
+                if (!timers.some(t => t.id === id)) {
+                    row.destroy();
+                    this._activeRows.delete(id);
+                }
+            }
+
+            this._activeSection.removeAll();
+
+            if (sorted.length === 0) {
                 this._activeSection.addMenuItem(
                     new PopupMenu.PopupMenuItem(_('No active timers'), { reactive: false }),
                 );
-
                 return;
             }
 
-            for (const t of timers) {
-                const row = new ActiveTimerRow(t, {
-                    onPause: id => { this._ext.pauseTimer(id); this._rebuildActiveRows(); },
-                    onPlay: id => { this._ext.playTimer(id); this._rebuildActiveRows(); },
-                    onRestart: id => { this._ext.restartTimer(id); this._rebuildActiveRows(); },
-                    onDelete: id => { this._ext.deleteTimer(id); this._rebuildActiveRows(); },
-                    onSave: id => { this._ext.saveTimerById(id); },
-                });
+            for (const t of sorted) {
+                let row = this._activeRows.get(t.id);
 
+                if (!row) {
+                    row = new ActiveTimerRow(t, {
+                        onPause: id => this._ext.pauseTimer(id),
+                        onPlay: id => this._ext.playTimer(id),
+                        onRestart: id => this._ext.restartTimer(id),
+                        onDelete: id => this._ext.deleteTimer(id),
+                        onSave: id => this._ext.saveTimerById(id),
+                    });
+                    this._activeRows.set(t.id, row);
+                } else {
+                    row.update(t);
+                }
                 this._activeSection.addMenuItem(row);
-                this._activeRows.set(t.id, row);
             }
         }
 
-        // Saved timer presets
         _rebuildSavedRows() {
             this._savedSection.removeAll();
-
             const presets = this._ext.getSavedTimers();
 
             if (presets.length === 0) {
                 const hint = new PopupMenu.PopupBaseMenuItem({ reactive: false });
 
                 hint.add_child(new St.Label({
-                    text: _('No saved timers yet'),
+                    text: _('No saved timers yet — start a timer and tap 🔖 to save it'),
                     style_class: 'countdown-saved-empty',
                 }));
-
                 this._savedSection.addMenuItem(hint);
-
                 return;
             }
 
             for (const preset of presets) {
                 const row = new SavedTimerRow(preset, {
-                    onLaunch: p => {
-                        this._ext.launchSavedTimer(p);
-                        this._rebuildActiveRows();
-                    },
-                    onDelete: id => {
-                        this._ext.deleteSavedTimer(id);
-                        // _rebuildSavedRows() is triggered via the settings signal
-                    },
+                    onLaunch: p => this._ext.launchSavedTimer(p),
+                    onDelete: id => this._ext.deleteSavedTimer(id),
                 });
 
                 this._savedSection.addMenuItem(row);
@@ -548,111 +457,88 @@ const CountdownIndicator = GObject.registerClass(
             this._ext.checkFinished();
             const timers = this._ext.getTimers();
 
-            for (const [id, row] of this._activeRows) {
+            for (const [ id, row ] of this._activeRows) {
                 const t = timers.find(x => x.id === id);
 
-                if (t) { row._timer = t; row.tick(); }
+                if (t) row.update(t);
             }
-
             this._updatePanelDisplay(timers);
         }
 
         _onAddTimer() {
             const raw = this._entry.get_text().trim();
-            const label = this._nameEntry.get_text().trim() || null;
+            const label = this._nameEntry.get_text().trim().slice(0, 80) || null;
             const result = parseInput(raw);
 
             if (!result.ok) {
                 this._errorLabel.set_text(result.error);
                 this._errorItem.show();
-
                 return;
             }
-
             this._errorItem.hide();
             this._entry.set_text('');
             this._nameEntry.set_text('');
-            this._ext.addTimer(result.endEpoch, label, raw, result.type);
-            this._rebuildActiveRows();
+            this._ext.addTimer(result.endEpoch, label, raw, result.type, result.duration);
         }
 
         destroy() {
-            if (this._tickId) {
-                GLib.source_remove(this._tickId);
-                this._tickId = null;
-            }
+            if (this._tickId) GLib.source_remove(this._tickId);
+            this._tickId = null;
+            for (const sig of [ this._showAllSignal, this._timersSignal, this._savedSignal ])
+                if (sig) this._ext.settings.disconnect(sig);
 
-            if (this._showAllSignal) {
-                this._ext.settings.disconnect(this._showAllSignal);
-                this._showAllSignal = null;
-            }
-
-            if (this._savedSignal) {
-                this._ext.settings.disconnect(this._savedSignal);
-                this._savedSignal = null;
-            }
-
+            this._showAllSignal = this._timersSignal = this._savedSignal = null;
             super.destroy();
         }
-    },
-);
+    });
 
-/* Main Extension class */
+/* ── Main Extension class ── */
 export default class CountdownTimersExtension extends Extension {
     enable() {
-        // Expose settings as a public property so CountdownIndicator can read it
         this.settings = this.getSettings('org.gnome.shell.extensions.countdown-timers');
         this._indicator = new CountdownIndicator(this);
         Main.panel.addToStatusArea(this.uuid, this._indicator);
+        this._notificationSource = null;
     }
 
     disable() {
         this._indicator?.destroy();
         this._indicator = null;
+        this._notificationSource = null;
         this.settings = null;
     }
 
-    // Active timer state (persisted via GSettings)
     getTimers() {
-        const raw = this.settings.get_string('timers-json');
+        const raw = this.settings?.get_string('timers-json');
 
-        if (!raw)
-            return [];
-
+        if (!raw) return [];
         try {
-            return JSON.parse(raw);
-        } catch {
-            return [];
-        }
+            const p = JSON.parse(raw);
+
+            return Array.isArray(p) ? p : [];
+        } catch { return []; }
     }
 
     _saveTimers(timers) {
         this.settings.set_string('timers-json', JSON.stringify(timers));
     }
 
-    /**
-     * @param {number} endEpoch - Unix timestamp when the timer expires
-     * @param {string|null} label - Optional display name
-     * @param {string|null} sourceInput - The raw input string
-     * @param {string|null} sourceType - The parsed timer type
-     */
-    addTimer(endEpoch, label, sourceInput = null, sourceType = null) {
-        const now = Math.floor(Date.now() / 1000);
+    addTimer(endEpoch, label, sourceInput = null, sourceType = null, duration = null) {
+        const now = nowSec();
         const timers = this.getTimers();
-        const duration = Math.max(0, endEpoch - now);
+        const computedDuration = duration ?? Math.max(0, endEpoch - now);
 
         timers.push({
-            id: randomId(),
+            id: GLib.uuid_string_random(),
             label: label || null,
             sourceInput: sourceInput || null,
             sourceType: sourceType || null,
             endEpoch,
             paused: false,
-            remaining: Math.max(0, endEpoch - now),
+            remaining: computedDuration,
             finished: false,
-            duration,
+            duration: computedDuration,
         });
-
         this._saveTimers(timers);
     }
 
@@ -661,7 +547,7 @@ export default class CountdownTimersExtension extends Extension {
         const t = timers.find(x => x.id === id);
 
         if (t && !t.paused && !t.finished) {
-            t.remaining = Math.max(0, t.endEpoch - Math.floor(Date.now() / 1000));
+            t.remaining = Math.max(0, t.endEpoch - nowSec());
             t.paused = true;
             this._saveTimers(timers);
         }
@@ -672,7 +558,7 @@ export default class CountdownTimersExtension extends Extension {
         const t = timers.find(x => x.id === id);
 
         if (t && t.paused) {
-            t.endEpoch = Math.floor(Date.now() / 1000) + t.remaining;
+            t.endEpoch = nowSec() + t.remaining;
             t.paused = false;
             this._saveTimers(timers);
         }
@@ -682,199 +568,185 @@ export default class CountdownTimersExtension extends Extension {
         this._saveTimers(this.getTimers().filter(x => x.id !== id));
     }
 
-    // TODO: Restart timer
     restartTimer(id) {
         const timers = this.getTimers();
         const t = timers.find(x => x.id === id);
 
-        if (t && t.finished) {
-            const now = Math.floor(Date.now() / 1000);
-            const duration = Number.isFinite(t.duration)
-                ? t.duration
-                : Math.max(0, t.endEpoch - now);
+        if (!t || !t.finished)
+            return;
 
-            t.finished = false;
-            t.paused = false;
-            t.remaining = duration;
-            t.endEpoch = now + duration;
-            this._saveTimers(timers);
+        // Prefer re-parsing source — this correctly handles @target timers
+        if (t.sourceInput) {
+            const parsed = parseInput(t.sourceInput);
+
+            if (parsed.ok) {
+                t.endEpoch = parsed.endEpoch;
+                t.remaining = Math.max(0, parsed.endEpoch - nowSec());
+                t.duration = t.remaining;
+                t.sourceType = parsed.type;
+                t.finished = false;
+                t.paused = false;
+                this._saveTimers(timers);
+                return;
+            }
         }
+
+        // Fallback: fixed duration restart
+        const now = nowSec();
+        const duration = Number.isFinite(t.duration) ? t.duration : Math.max(0, t.endEpoch - now);
+
+        t.finished = false;
+        t.paused = false;
+        t.remaining = duration;
+        t.endEpoch = now + duration;
+        this._saveTimers(timers);
     }
 
     checkFinished() {
         const timers = this.getTimers();
-        const now = Math.floor(Date.now() / 1000);
+        const now = nowSec();
         let changed = false;
+        const finishedNow = [];
 
         for (const t of timers) {
             if (!t.finished && !t.paused && t.endEpoch <= now) {
                 t.finished = true;
+                t.remaining = 0;
                 changed = true;
+                finishedNow.push(t);
+            }
+        }
+        if (changed) {
+            this._saveTimers(timers);
+            for (const t of finishedNow) {
                 this._playAlarm();
                 this._showNotification(t.label);
             }
         }
-
-        if (changed)
-            this._saveTimers(timers);
     }
 
-    // Saved timer presets
+    /* ── Saved presets ── */
     getSavedTimers() {
-        const raw = this.settings.get_string('saved-timers-json');
+        const raw = this.settings?.get_string('saved-timers-json');
 
-        if (!raw)
-            return [];
-
+        if (!raw) return [];
         try {
-            return JSON.parse(raw);
-        } catch {
-            return [];
-        }
+            const p = JSON.parse(raw);
+
+            return Array.isArray(p) ? p.filter(x => x && x.id && x.input && x.label) : [];
+        } catch { return []; }
     }
 
     _saveSavedTimers(presets) {
         this.settings.set_string('saved-timers-json', JSON.stringify(presets));
     }
 
-    /**
-     * Save an active timer as a preset.
-     */
     saveTimerById(id) {
         const t = this.getTimers().find(x => x.id === id);
 
         if (!t || !t.sourceInput)
             return;
-
         const presets = this.getSavedTimers();
+        const label = t.label || t.sourceInput;
 
-        // Avoid exact duplicates (same input + same label)
-        const alreadyExists = presets.some(
-            p => p.input === t.sourceInput && p.label === (t.label || t.sourceInput),
-        );
-
-        if (alreadyExists)
+        if (presets.some(p => p.input === t.sourceInput && p.label === label))
             return;
-
         presets.push({
-            id: randomId(),
-            label: t.label || t.sourceInput,
+            id: GLib.uuid_string_random(),
+            label,
             input: t.sourceInput,
             type: t.sourceType || 'duration',
         });
-
         this._saveSavedTimers(presets);
     }
 
-    /**
-     * Add a preset directly (used from prefs or elsewhere).
-     */
     addSavedTimer(label, input) {
         const result = parseInput(input);
+
+        if (!result.ok) return false;
         const presets = this.getSavedTimers();
 
+        if (presets.some(p => p.input === input.trim() && p.label === label))
+            return false;
         presets.push({
-            id: randomId(),
-            label,
-            input,
-            type: result.ok ? result.type : 'duration',
+            id: GLib.uuid_string_random(),
+            label: label?.trim().slice(0, 80) || input.trim(),
+            input: input.trim(),
+            type: result.type,
         });
-
         this._saveSavedTimers(presets);
+        return true;
     }
 
-    /**
-     * Launch a preset: parse its input and create a fresh active timer.
-     */
     launchSavedTimer(preset) {
         const result = parseInput(preset.input);
 
         if (!result.ok) {
             console.warn(`CountdownTimers: saved preset "${preset.label}" has invalid input: ${preset.input}`);
-
             return;
         }
-
-        this.addTimer(result.endEpoch, preset.label, preset.input, result.type);
+        this.addTimer(result.endEpoch, preset.label, preset.input, result.type, result.duration);
     }
 
     deleteSavedTimer(id) {
         this._saveSavedTimers(this.getSavedTimers().filter(x => x.id !== id));
     }
 
-    // Alarm
+    /* ── Alarm ── */
+    _spawnAsync(argv) {
+        try {
+            const proc = Gio.Subprocess.new(argv,
+                Gio.SubprocessFlags.SEARCH_PATH | Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_SILENCE);
+
+            proc.wait_async(null, () => { try { proc.wait_finish(null); } catch { console.warn(''); } });
+            return true;
+        } catch { return false; }
+    }
+
     _playAlarm() {
         try {
             const customPath = this.settings.get_string('alarm-sound-path').trim();
 
             if (customPath) {
-                /*
-                 * User has configured a custom sound file.
-                 * Try paplay (PulseAudio / PipeWire) then aplay (ALSA).
-                 */
-                for (const cmd of [['paplay', customPath], ['aplay', customPath]]) {
-                    try {
-                        GLib.spawn_async(
-                            null, cmd, null,
-                            GLib.SpawnFlags.SEARCH_PATH | GLib.SpawnFlags.DO_NOT_REAP_CHILD,
-                            null,
-                        );
-
-                        return;
-                    } catch {
-                        // try next
-                        console.warn('Can\'t play user configured sound. Trying next one.');
-                    }
-                }
-
+                if (this._spawnAsync([ 'paplay', customPath ]))
+                    return;
+                if (this._spawnAsync([ 'aplay', customPath ]))
+                    return;
                 console.warn('CountdownTimers: could not play custom sound, falling back to default');
             }
 
-            // Default system sound candidates (tried in order)
             for (const cmd of [
-                ['canberra-gtk-play', '-i', 'complete'],
-                ['paplay', '/usr/share/sounds/freedesktop/stereo/complete.oga'],
-                ['paplay', '/usr/share/sounds/freedesktop/stereo/bell.oga'],
-                ['bash', '-c', 'echo -e "\\a"'],
+                [ 'canberra-gtk-play', '-i', 'complete' ],
+                [ 'paplay', '/usr/share/sounds/freedesktop/stereo/complete.oga' ],
+                [ 'paplay', '/usr/share/sounds/freedesktop/stereo/bell.oga' ],
             ]) {
-                try {
-                    GLib.spawn_async(
-                        null, cmd, null,
-                        GLib.SpawnFlags.SEARCH_PATH | GLib.SpawnFlags.DO_NOT_REAP_CHILD,
-                        null,
-                    );
-
+                if (this._spawnAsync(cmd))
                     return;
-                } catch {
-                    // try next
-                    console.warn('Can\'t play system sound. Trying next one.');
-                }
             }
+
         } catch (e) {
             console.error('CountdownTimers: alarm failed:', e);
         }
     }
 
-    // Desktop notification
+    /* ── Notification ── */
     _showNotification(label) {
         try {
-            const source = new MessageTray.Source({
-                title: _('Countdown Timers'),
-                iconName: 'alarm-symbolic',
-            });
-
-            Main.messageTray.add(source);
-
+            if (!this._notificationSource) {
+                this._notificationSource = new MessageTray.Source({
+                    title: _('Countdown Timers'),
+                    iconName: 'alarm-symbolic',
+                });
+                Main.messageTray.add(this._notificationSource);
+            }
             const notification = new MessageTray.Notification({
-                source,
+                source: this._notificationSource,
                 title: _('Timer finished!'),
-                body: label
-                    ? `"${label}" has expired.`
-                    : _('Your countdown has reached zero.'),
+                body: label ? `"${label}" has expired.` : _('Your countdown has reached zero.'),
                 urgency: MessageTray.Urgency.HIGH,
             });
 
-            source.addNotification(notification);
+            this._notificationSource.addNotification(notification);
         } catch (e) {
             console.warn('CountdownTimers: notification failed:', e);
         }
