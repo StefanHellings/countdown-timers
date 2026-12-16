@@ -11,7 +11,7 @@ echo "Installing to: $DEST"
 
 # 1. Copy files
 mkdir -p "$DEST/schemas"
-cp extension.js metadata.json prefs.js stylesheet.css "$DEST/"
+cp extension.ts metadata.json prefs.ts stylesheet.css "$DEST/"
 cp schemas/*.xml "$DEST/schemas/"
 
 # 2. Compile the GSettings schema

@@ -1,5 +1,5 @@
 /**
- * Countdown Timers — prefs.js
+ * Countdown Timers — prefs.ts
  */
 
 import GLib from 'gi://GLib';
@@ -7,7 +7,7 @@ import Adw from 'gi://Adw';
 import Gtk from 'gi://Gtk';
 import Gio from 'gi://Gio';
 
-import { ExtensionPreferences, gettext as _ } from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
+import { ExtensionPreferences, gettext as _ } from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.ts';
 
 export default class CountdownTimersPreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
@@ -70,7 +70,7 @@ export default class CountdownTimersPreferences extends ExtensionPreferences {
         const chooseBtn = new Gtk.Button({
             label: _('Choose file…'),
             valign: Gtk.Align.CENTER,
-            css_classes: [ 'suggested-action' ],
+            css_classes: ['suggested-action'],
         });
 
         chooseBtn.connect('clicked', () => {
@@ -126,7 +126,7 @@ export default class CountdownTimersPreferences extends ExtensionPreferences {
         const clearSoundBtn = new Gtk.Button({
             label: _('Clear'),
             valign: Gtk.Align.CENTER,
-            css_classes: [ 'destructive-action' ],
+            css_classes: ['destructive-action'],
             sensitive: !!currentPath,
         });
 
@@ -170,7 +170,7 @@ export default class CountdownTimersPreferences extends ExtensionPreferences {
         const clearTimersBtn = new Gtk.Button({
             label: _('Clear'),
             valign: Gtk.Align.CENTER,
-            css_classes: [ 'destructive-action' ],
+            css_classes: ['destructive-action'],
         });
 
         clearTimersBtn.connect('clicked', () => {
@@ -194,12 +194,12 @@ export default class CountdownTimersPreferences extends ExtensionPreferences {
 
         refPage.add(refGroup);
 
-        for (const [ title, subtitle ] of [
-            [ _('Duration — with days'), '1 2:30:00' ],
-            [ _('Duration — hours/mins'), '1:30  or  0:05' ],
-            [ _('Duration — full'), '1:30:00' ],
-            [ _('Target time (today)'), '@14:30  or  @08:00:00' ],
-            [ _('Target time wraps'), 'If past, schedules for tomorrow' ],
+        for (const [title, subtitle] of [
+            [_('Duration — with days'), '1 2:30:00'],
+            [_('Duration — hours/mins'), '1:30  or  0:05'],
+            [_('Duration — full'), '1:30:00'],
+            [_('Target time (today)'), '@14:30  or  @08:00:00'],
+            [_('Target time wraps'), 'If past, schedules for tomorrow'],
         ])
             refGroup.add(new Adw.ActionRow({ title, subtitle }));
 
